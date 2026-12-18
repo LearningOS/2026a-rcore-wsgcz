@@ -9,6 +9,8 @@ pub struct TaskControlBlock {
     pub task_status: TaskStatus,
     /// The task context
     pub task_cx: TaskContext,
+    /// num of each syscalls
+    pub num_syscall: [usize; 500],
 }
 
 /// The status of a task

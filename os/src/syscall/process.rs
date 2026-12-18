@@ -1,6 +1,6 @@
 //! Process management syscalls
 use crate::{
-    task::{exit_current_and_run_next, suspend_current_and_run_next},
+    task::{exit_current_and_run_next, suspend_current_and_run_next, syscall_num},
     timer::get_time_us,
 };
 
@@ -40,6 +40,19 @@ pub fn sys_get_time(ts: *mut TimeVal, _tz: usize) -> isize {
 
 // TODO: implement the syscall
 pub fn sys_trace(_trace_request: usize, _id: usize, _data: usize) -> isize {
-    trace!("kernel: sys_trace");
-    -1
+    if _trace_request == 0 {
+        unsafe {
+            *(_id as *const u8) as isize
+        }
+    } else if _trace_request == 1 {
+        let addr = _id as *mut u8;
+        unsafe {
+            *addr = _data as u8;
+        }
+        0
+    } else if _trace_request == 2 {
+        syscall_num(_id) as isize
+    } else {
+        -1
+    }
 }

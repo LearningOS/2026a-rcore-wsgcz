@@ -54,6 +54,7 @@ lazy_static! {
         let mut tasks = [TaskControlBlock {
             task_cx: TaskContext::zero_init(),
             task_status: TaskStatus::UnInit,
+            num_syscall: [0; 500],
         }; MAX_APP_NUM];
         for (i, task) in tasks.iter_mut().enumerate() {
             task.task_cx = TaskContext::goto_restore(init_app_cx(i));
@@ -104,6 +105,18 @@ impl TaskManager {
         inner.tasks[current].task_status = TaskStatus::Exited;
     }
 
+    fn syscall_add(&self, syscall_id : usize) {
+        let mut inner = self.inner.exclusive_access();
+        let current = inner.current_task;
+        inner.tasks[current].num_syscall[syscall_id] += 1;
+    }
+
+    fn syscall_num(&self, syscall_id : usize) -> usize {
+        let inner = self.inner.exclusive_access();
+        let current = inner.current_task;
+        inner.tasks[current].num_syscall[syscall_id]
+    }
+
     /// Find next task to run and return task id.
     ///
     /// In this case, we only return the first `Ready` task in task list.
@@ -135,6 +148,17 @@ impl TaskManager {
             panic!("All applications completed!");
         }
     }
+}
+
+/// add syscall num
+pub fn syscall_add(syscall_id : usize) {
+    TASK_MANAGER.syscall_add(syscall_id);
+}
+
+
+/// return syscall num
+pub fn syscall_num(syscall_id : usize) -> usize {
+    TASK_MANAGER.syscall_num(syscall_id)
 }
 
 /// Run the first task in task list.
