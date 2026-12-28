@@ -20,6 +20,7 @@ use crate::trap::TrapContext;
 use alloc::vec::Vec;
 use lazy_static::*;
 use switch::__switch;
+use crate::mm::{VirtAddr, MapPermission};
 pub use task::{TaskControlBlock, TaskStatus};
 
 pub use context::TaskContext;
@@ -103,6 +104,35 @@ impl TaskManager {
         inner.tasks[cur].task_status = TaskStatus::Exited;
     }
 
+    /// add the syscall num of current task
+    fn add_syscall(&self, id : usize) {
+        let mut inner = self.inner.exclusive_access();
+        let cur = inner.current_task;
+        inner.tasks[cur].syscalls_num[id] += 1;
+    }
+
+    /// add the syscall num of current task
+    fn get_syscall(&self, id : usize) -> usize {
+        let inner = self.inner.exclusive_access();
+        let cur = inner.current_task;
+        inner.tasks[cur].syscalls_num[id]
+    }
+
+    /// push one area to the memset
+    fn task_mmap(&self, start_va :VirtAddr, end_va :VirtAddr, permission : usize) {
+        let mut inner = self.inner.exclusive_access();
+        let cur = inner.current_task;
+        let map_perm = MapPermission::from_bits((permission << 1) as u8).unwrap() | MapPermission::U;
+        inner.tasks[cur].memory_set.insert_framed_area(start_va, end_va, map_perm);
+    }
+
+    /// unmap from area
+    fn task_munmap(&self, start_va :VirtAddr, end_va :VirtAddr) {
+        let mut inner = self.inner.exclusive_access();
+        let cur = inner.current_task;
+        inner.tasks[cur].memory_set.munmap(start_va, end_va);
+    }
+
     /// Find next task to run and return task id.
     ///
     /// In this case, we only return the first `Ready` task in task list.
@@ -164,6 +194,26 @@ pub fn run_first_task() {
 /// or there is no `Ready` task and we can exit with all applications completed
 fn run_next_task() {
     TASK_MANAGER.run_next_task();
+}
+
+/// add the syscall num of current task
+pub fn syscall_add(id : usize) {
+    TASK_MANAGER.add_syscall(id);
+}
+
+/// get the syscall num of current task
+pub fn syscall_get(id : usize) -> usize {
+    TASK_MANAGER.get_syscall(id)
+}
+
+/// push one area to the memset
+pub fn task_mmap(start_va :VirtAddr, end_va :VirtAddr, permission : usize) {
+    TASK_MANAGER.task_mmap(start_va, end_va, permission);
+}
+
+/// unmap from area
+pub fn task_munmap(start_va :VirtAddr, end_va : VirtAddr) {
+    TASK_MANAGER.task_munmap(start_va, end_va);
 }
 
 /// Change the status of current `Running` task into `Ready`.

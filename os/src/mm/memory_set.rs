@@ -248,6 +248,21 @@ impl MemorySet {
         }
     }
 
+    /// unmap a given area
+    #[allow(unused)]
+    pub fn munmap(&mut self, start: VirtAddr, end: VirtAddr) -> bool {
+        for vpn in VPNRange::new(start.floor(), end.ceil()) {
+            if let Some(area) = self
+                .areas
+                .iter_mut()
+                .find(|area| area.data_frames.contains_key(&vpn))
+            {
+                area.unmap_one(&mut self.page_table, vpn);
+            } 
+        }
+        true
+    }
+
     /// append the area to new_end
     #[allow(unused)]
     pub fn append_to(&mut self, start: VirtAddr, new_end: VirtAddr) -> bool {
@@ -320,6 +335,7 @@ impl MapArea {
             self.unmap_one(page_table, vpn);
         }
     }
+
     #[allow(unused)]
     pub fn shrink_to(&mut self, page_table: &mut PageTable, new_end: VirtPageNum) {
         for vpn in VPNRange::new(new_end, self.vpn_range.get_end()) {
