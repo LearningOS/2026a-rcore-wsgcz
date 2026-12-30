@@ -2,7 +2,7 @@
 
 ## 一、功能总结（200 字以内，不要贴代码）
 
-<!-- TODO: 完成后用简短文字总结本实验实现的功能：迁移上一章系统调用（sys_get_time、sys_mmap、sys_munmap）、实现 sys_spawn、实现 stride 调度算法与 sys_set_priority，以及是否通过全部测例。 -->
+本实验在支持进程管理与动态调度的内核基础上，完成了三部分工作：将上一章的 `sys_get_time`、`sys_mmap`、`sys_munmap` 迁移适配到新的 `TaskControlBlock` 与 `Processor` 结构；实现了 `sys_spawn` 系统调用，直接基于 ELF 创建新进程并建立父子链接后加入就绪队列；实现了 `stride` 调度算法（含回环比较与 `wrapping_add` 防溢出更新）及 `sys_set_priority` 系统调用（优先级须 ≥ 2，否则返回 -1）。
 
 ---
 
@@ -16,7 +16,7 @@
 
 `我们之前要求进程优先级 >= 2 其实就是为了解决这个问题。可以证明， 在不考虑溢出的情况下 , 在进程优先级全部 >= 2 的情况下，如果严格按照算法执行，那么 STRIDE_MAX – STRIDE_MIN <= BigStride / 2。`
 2. **为什么？尝试简单说明（不要求严格证明）。**
-因为每一次都是挑最小的stride进行调度，而 prior >= 2,step = BigStride / prior，step <= BigStride / 2, 即stride最大和最小的差小于等于2
+因为每一次都是挑最小的stride进行调度，而 prior >= 2,step = BigStride / prior，step <= BigStride / 2, 即stride最大和最小的差小于等于 BigStride / 2
    
 
 3. **已知以上结论，考虑溢出的情况下，可以为 Stride 设计特别的比较器，让 BinaryHeap<Stride> 的 pop 方法能返回真正最小的 Stride。补全下列代码中的 partial_cmp 函数，假设两个 Stride 永远不会相等.**
