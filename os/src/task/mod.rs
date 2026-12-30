@@ -21,10 +21,11 @@ mod switch;
 #[allow(clippy::module_inception)]
 mod task;
 
-use crate::loader::get_app_data_by_name;
+use crate::{loader::get_app_data_by_name, mm::MapPermission};
+use crate::mm::VirtAddr;
 use alloc::sync::Arc;
 use lazy_static::*;
-pub use manager::{fetch_task, TaskManager};
+pub use manager::{fetch_next_task, TaskManager};
 use switch::__switch;
 pub use task::{TaskControlBlock, TaskStatus};
 
@@ -114,4 +115,19 @@ lazy_static! {
 ///Add init process to the manager
 pub fn add_initproc() {
     add_task(INITPROC.clone());
+}
+
+/// push one area to the memset
+pub fn task_mmap(start_va: VirtAddr, end_va: VirtAddr, permission: usize) {
+    let task = current_task().unwrap();
+    let mut inner = task.inner_exclusive_access();
+    let map_perm = MapPermission::from_bits((permission << 1) as u8).unwrap() | MapPermission::U;
+    inner.memory_set.insert_framed_area(start_va, end_va, map_perm);
+}
+
+/// unmap from area
+pub fn task_munmap(start_va: VirtAddr, end_va: VirtAddr) {
+    let task = current_task().unwrap();
+    let mut inner = task.inner_exclusive_access();
+    inner.memory_set.munmap(start_va, end_va);
 }

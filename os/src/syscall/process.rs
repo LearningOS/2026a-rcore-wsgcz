@@ -3,11 +3,12 @@ use alloc::sync::Arc;
 
 use crate::{
     loader::get_app_data_by_name,
-    mm::{translated_refmut, translated_str},
+    mm::{translated_byte_buffer, translated_refmut, translated_str, VirtAddr},
     task::{
         add_task, current_task, current_user_token, exit_current_and_run_next,
-        suspend_current_and_run_next,
+        suspend_current_and_run_next, task_mmap, task_munmap, TaskControlBlock,
     },
+    timer::get_time_us,
 };
 
 #[repr(C)]
@@ -106,29 +107,99 @@ pub fn sys_waitpid(pid: isize, exit_code_ptr: *mut i32) -> isize {
 /// HINT: You might reimplement it with virtual memory management.
 /// HINT: What if [`TimeVal`] is splitted by two pages ?
 pub fn sys_get_time(_ts: *mut TimeVal, _tz: usize) -> isize {
-    trace!(
-        "kernel:pid[{}] sys_get_time NOT IMPLEMENTED",
-        current_task().unwrap().pid.0
-    );
-    -1
+    trace!("kernel: sys_get_time");
+    let us = get_time_us();
+    let mut buffer_vec = translated_byte_buffer(current_user_token(), _ts as *const u8, core::mem::size_of::<TimeVal>());
+    if buffer_vec.len() == 1 {
+        let ts = buffer_vec[0].as_mut_ptr() as *mut TimeVal;
+        unsafe {
+            *ts = TimeVal {
+                sec: us / 1_000_000,
+                usec: us % 1_000_000,
+            };
+        }
+    } else {
+        let ts = TimeVal {
+            sec: us / 1_000_000,
+            usec: us % 1_000_000,
+        };
+        let src = unsafe {
+            core::slice::from_raw_parts(
+                &ts as *const TimeVal as *const u8,
+                core::mem::size_of::<TimeVal>(),
+            )
+        };
+        let first_len = buffer_vec[0].len();
+        buffer_vec[0].copy_from_slice(&src[..first_len]);
+        buffer_vec[1].copy_from_slice(&src[first_len..]);
+    }
+    0
 }
 
 /// YOUR JOB: Implement mmap.
 pub fn sys_mmap(_start: usize, _len: usize, _port: usize) -> isize {
-    trace!(
-        "kernel:pid[{}] sys_mmap NOT IMPLEMENTED",
-        current_task().unwrap().pid.0
-    );
-    -1
+    trace!("kernel: sys_mmap NOT IMPLEMENTED YET!");
+    
+    // start 没有按页大小对齐
+    if _start & 0xfff != 0 {
+        return -1;
+    }
+
+    // prot & !0x7 != 0 (prot 其余位必须为0)
+    if _port & !0x7 != 0 {
+        return -1;
+    }
+
+    // prot & 0x7 = 0 (这样的内存无意义)
+    if _port & 0x7 == 0 {
+        return -1;
+    }
+
+    let task = current_task().unwrap();
+    let inner = task.inner_exclusive_access();
+    // [start, start + len) 中存在已经被映射的页
+    let start_vpn = VirtAddr::from(_start).floor().0;
+    let end_vpn = VirtAddr::from(_start + _len).ceil().0;
+    for page in start_vpn..end_vpn {
+        let pte = inner.memory_set.translate(page.into());
+        if pte.is_some() {
+            if pte.unwrap().is_valid() {
+                return -1;
+            }
+        }
+    }
+    drop(inner);
+
+    task_mmap(VirtAddr::from(_start), VirtAddr::from(_start + _len), _port);
+    
+    0
 }
 
 /// YOUR JOB: Implement munmap.
 pub fn sys_munmap(_start: usize, _len: usize) -> isize {
-    trace!(
-        "kernel:pid[{}] sys_munmap NOT IMPLEMENTED",
-        current_task().unwrap().pid.0
-    );
-    -1
+    trace!("kernel: sys_munmap NOT IMPLEMENTED YET!");
+
+    if _start & 0xfff != 0 {
+        return -1;
+    }
+
+    // [start, start + len) 中存在未被映射的虚存。
+    let start_vpn = VirtAddr::from(_start).floor().0;
+    let end_vpn = VirtAddr::from(_start + _len).ceil().0;
+    let task = current_task().unwrap();
+    let inner = task.inner_exclusive_access();
+    for page in start_vpn..end_vpn {
+        let pte = inner.memory_set.translate(page.into());
+        if pte.is_none() {
+            return -1;
+        } else if !pte.unwrap().is_valid() {
+            return -1;
+        }
+    }
+    drop(inner);
+
+    task_munmap(VirtAddr::from(_start), VirtAddr::from(_start + _len));
+    0
 }
 
 /// change data segment size
@@ -141,14 +212,31 @@ pub fn sys_sbrk(size: i32) -> isize {
     }
 }
 
-/// YOUR JOB: Implement spawn.
 /// HINT: fork + exec =/= spawn
 pub fn sys_spawn(_path: *const u8) -> isize {
     trace!(
         "kernel:pid[{}] sys_spawn NOT IMPLEMENTED",
         current_task().unwrap().pid.0
     );
-    -1
+
+    let token = current_user_token();
+    let path = translated_str(token, _path);
+
+    let new_task;
+    if let Some(data) = get_app_data_by_name(path.as_str()) {
+        new_task = Arc::new(TaskControlBlock::new(data));
+    } else {
+        return -1;
+    }
+    let new_pid = new_task.pid.0;
+    let current = current_task().unwrap();
+    let mut parent_inner = current.inner_exclusive_access();
+    new_task.inner_exclusive_access().parent = Some(Arc::downgrade(&current));
+    parent_inner.children.push(new_task.clone());
+    // add new task to scheduler
+    add_task(new_task);
+    new_pid as isize
+
 }
 
 // YOUR JOB: Set task priority.
@@ -157,5 +245,12 @@ pub fn sys_set_priority(_prio: isize) -> isize {
         "kernel:pid[{}] sys_set_priority NOT IMPLEMENTED",
         current_task().unwrap().pid.0
     );
-    -1
+    // 参数：prio 进程优先级，要求 prio >= 2
+    if _prio < 2 {
+        return  -1;
+    }
+    // 返回值：如果输入合法则返回 prio，否则返回 -1
+    let current = current_task().unwrap();
+    current.inner_exclusive_access().priro = _prio as usize;
+    return _prio;
 }
