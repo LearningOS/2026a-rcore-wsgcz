@@ -1,6 +1,6 @@
 use super::{
     block_cache_sync_all, get_block_cache, BlockDevice, DirEntry, DiskInode, DiskInodeType,
-    EasyFileSystem, DIRENT_SZ,
+    EasyFileSystem, DIRENT_SZ, 
 };
 use alloc::string::String;
 use alloc::sync::Arc;
@@ -155,6 +155,95 @@ impl Inode {
             v
         })
     }
+    /// link a name to a inode
+    pub fn link_at(&self, name: &str, other: Arc<Self>) {
+        let mut fs = self.fs.lock();
+        let (inode_block_id, inode_block_offset) = (other.block_id, other.block_offset);
+        let inode_id = fs.get_inode_id(inode_block_id as u32, inode_block_offset);
+        get_block_cache(inode_block_id as usize, Arc::clone(&self.block_device))
+            .lock()
+            .modify(inode_block_offset, |inode: &mut DiskInode| {
+                inode.icount += 1;
+            });
+        self.modify_disk_inode(|root_inode| {
+            // append file in the dirent
+            let file_count = (root_inode.size as usize) / DIRENT_SZ;
+            let new_size = (file_count + 1) * DIRENT_SZ;
+            // increase size
+            self.increase_size(new_size as u32, root_inode, &mut fs);
+            // write dirent
+            let dirent = DirEntry::new(name, inode_id);
+            root_inode.write_at(
+                file_count * DIRENT_SZ,
+                dirent.as_bytes(),
+                &self.block_device,
+            );
+        });
+        block_cache_sync_all();
+        // release efs lock automatically by compiler
+    }
+    
+    /// link a name to a inode
+    pub fn unlink_at(&self, name: &str, inode: Arc<Self>) {
+        let mut fs = self.fs.lock();
+        let (inode_block_id, inode_block_offset) = (inode.block_id, inode.block_offset);
+        let inode_id = fs.get_inode_id(inode_block_id as u32, inode_block_offset);
+        
+        let icount = get_block_cache(inode_block_id as usize, Arc::clone(&self.block_device))
+            .lock()
+            .modify(inode_block_offset, |inode: &mut DiskInode| {
+                inode.icount -= 1;
+                inode.icount
+            });
+        if icount == 0 {
+            inode.modify_disk_inode(|disk_inode| {
+                let size = disk_inode.size;
+                let data_blocks_dealloc = disk_inode.clear_size(&self.block_device);
+                assert!(data_blocks_dealloc.len() == DiskInode::total_blocks(size) as usize);
+                for data_block in data_blocks_dealloc.into_iter() {
+                    fs.dealloc_data(data_block);
+                }
+            });
+            fs.dealloc_inode(inode_id);
+        }
+        self.modify_disk_inode(|root_inode| {
+            let file_count = (root_inode.size as usize) / DIRENT_SZ;
+            let mut dirent = DirEntry::empty();
+            let mut dirid = None;
+            for i in 0..file_count {
+                assert_eq!(
+                    root_inode.read_at(DIRENT_SZ * i, dirent.as_bytes_mut(), &self.block_device),
+                    DIRENT_SZ,
+                );
+                if dirent.name() == name {
+                    dirid = Some(i);
+                    break;
+                }
+            }
+            // write dirent
+            let dirent = DirEntry::new("\0", inode_id);
+            root_inode.write_at(
+                dirid.unwrap() * DIRENT_SZ,
+                dirent.as_bytes(),
+                &self.block_device,
+            );
+        });
+        block_cache_sync_all();
+    }
+
+    /// Return (inode_id, is_dir, nlink)
+    pub fn fstat_at(&self) -> (u64, bool, u32) {
+        let fs = self.fs.lock();
+        let (inode_block_id, inode_block_offset) = (self.block_id, self.block_offset);
+        let inode_id = fs.get_inode_id(inode_block_id as u32, inode_block_offset);
+        let (is_dir, nlink) = get_block_cache(inode_block_id as usize, Arc::clone(&self.block_device))
+            .lock()
+            .read(inode_block_offset, |inode: & DiskInode| {
+                (inode.is_dir(), inode.icount)
+            });
+        (inode_id as u64, is_dir, nlink)
+    }
+
     /// Read data from current inode
     pub fn read_at(&self, offset: usize, buf: &mut [u8]) -> usize {
         let _fs = self.fs.lock();

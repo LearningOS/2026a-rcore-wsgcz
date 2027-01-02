@@ -1,5 +1,6 @@
 //!Implementation of [`TaskManager`]
 use super::TaskControlBlock;
+use crate::config::BIG_STRIDE;
 use crate::sync::UPSafeCell;
 use alloc::collections::VecDeque;
 use alloc::sync::Arc;
@@ -25,6 +26,28 @@ impl TaskManager {
     pub fn fetch(&mut self) -> Option<Arc<TaskControlBlock>> {
         self.ready_queue.pop_front()
     }
+
+    /// Take the next process to run out of the ready queue according to stride schedule algorithm
+    pub fn fetch_next(&mut self) -> Option<Arc<TaskControlBlock>> {
+        if self.ready_queue.is_empty() {
+            return None;
+        }
+        let mut min_idx = 0;
+        let mut min_stride = self.ready_queue[0].inner_exclusive_access().stride;
+        for (i, task) in self.ready_queue.iter().enumerate().skip(1) {
+            let s = task.inner_exclusive_access().stride;
+            if (s.wrapping_sub(min_stride) as i64) < 0 {
+                min_stride = s;
+                min_idx = i;
+            }
+        }
+        let next_task = self.ready_queue.remove(min_idx)?;
+        let mut inner = next_task.inner_exclusive_access();
+        let pass = BIG_STRIDE / inner.priro;
+        inner.stride = inner.stride.wrapping_add(pass);
+        drop(inner);
+        Some(next_task)
+    }
 }
 
 lazy_static! {
@@ -40,7 +63,13 @@ pub fn add_task(task: Arc<TaskControlBlock>) {
 }
 
 /// Take a process out of the ready queue
+#[allow(unused)]
 pub fn fetch_task() -> Option<Arc<TaskControlBlock>> {
     //trace!("kernel: TaskManager::fetch_task");
     TASK_MANAGER.exclusive_access().fetch()
+}
+
+/// Take a process out of the ready queue according to stride schedule algorithm
+pub fn fetch_next_task() -> Option<Arc<TaskControlBlock>> {
+    TASK_MANAGER.exclusive_access().fetch_next()
 }
